@@ -99,7 +99,10 @@ class ZipTest
         check('Crypto round trip length='size,Arrays.equals(plain,decoded.toByteArray()))
         if size = 196625 then do
           damaged = Arrays.copyOf(encoded,encoded.length)
-          damaged[45] = byte (damaged[45] + 1)
+          if damaged[45] = 127 then
+            damaged[45] = byte -128
+          else
+            damaged[45] = byte (damaged[45] + 1)
           reject('Modified ciphertext',damaged,key,'test.bin')
           reject('Truncated authentication tag',Arrays.copyOf(encoded,encoded.length-1),key,'test.bin')
           reject('Missing end record',Arrays.copyOf(encoded,encoded.length-24),key,'test.bin')
@@ -112,9 +115,87 @@ class ZipTest
         otherEx.printStackTrace()
       end
     end
+    -- Exercise the actual command-line utilities in separate JVMs.
+    -- They call System.exit on failure, so do not invoke main directly.
+    do
+      keyPath = root.resolve('test-key.bin')
+      wrongPath = root.resolve('wrong-key.bin')
+      writeFile(keyPath,key)
+      writeFile(wrongPath,wrong)
+      encDir = Files.createDirectory(root.resolve('standalone-encrypted'),FileAttribute[0])
+      decDir = Files.createDirectory(root.resolve('standalone-decrypted'),FileAttribute[0])
+      loop i=0 to names.length-1
+        original = root.resolve(names[i])
+        encryptedFile = encDir.resolve(names[i])
+        decryptedFile = decDir.resolve(names[i])
+        rc = runTool('Encrypt',keyPath,original,encryptedFile,names[i])
+        check('Standalone Encrypt' names[i],rc = 0)
+        if rc = 0 then do
+          rc = runTool('Decrypt',keyPath,encryptedFile,decryptedFile,names[i])
+          check('Standalone Decrypt' names[i],rc = 0)
+          if rc = 0 then
+            check('Standalone round trip' names[i],Arrays.equals(Files.readAllBytes(original),Files.readAllBytes(decryptedFile)))
+        end
+      end
+      encryptedFile = encDir.resolve(names[0])
+      rejectedFile = decDir.resolve('rejected.txt')
+      rc = runTool('Decrypt',wrongPath,encryptedFile,rejectedFile,names[0])
+      check('Standalone rejects wrong key',rc = 1)
+      check('Standalone no output on wrong key',Files.exists(rejectedFile,LinkOption[0]) = 0)
+      rc = runTool('Decrypt',keyPath,encryptedFile,rejectedFile,'renamed.txt')
+      check('Standalone rejects wrong entry name',rc = 1)
+      check('Standalone no output on wrong name',Files.exists(rejectedFile,LinkOption[0]) = 0)
+      rc = runTool('Decrypt',keyPath,encryptedFile,decDir.resolve(names[0]),names[0])
+      check('Standalone refuses overwrite',rc = 1)
+      check('Standalone existing output unchanged',Arrays.equals(Files.readAllBytes(root.resolve(names[0])),Files.readAllBytes(decDir.resolve(names[0]))))
+      -- Extract raw encrypted entries using the standard Java ZIP reader.
+      -- This deliberately bypasses our Unzip class.
+      rawDir = Files.createDirectory(root.resolve('raw-zip'),FileAttribute[0])
+      rawZip = ZipFile(root.resolve('archive-1.zip').toFile())
+      do
+        loop i=0 to names.length-1
+          rawEntry = rawZip.getEntry(names[i])
+          rawInput = rawZip.getInputStream(rawEntry)
+          do
+            rawFile = rawDir.resolve(names[i])
+            writeFile(rawFile,rawInput.readAllBytes())
+          finally
+            rawInput.close()
+          end
+          rawOutput = rawDir.resolve(String('decoded-'names[i]))
+          rc = runTool('Decrypt',keyPath,rawFile,rawOutput,names[i])
+          check('Raw ZIP entry Decrypt' names[i],rc = 0)
+          if rc = 0 then
+            check('Raw ZIP entry round trip' names[i],Arrays.equals(Files.readAllBytes(root.resolve(names[i])),Files.readAllBytes(rawOutput)))
+        end
+      finally
+        rawZip.close()
+      end
+    catch standaloneEx=Exception
+      check('Standalone utility tests',0)
+      standaloneEx.printStackTrace()
+    end
     say 'Passed:' passed 'Failed:' failed
     say 'Workspace retained:' root.toString()
     if failed > 0 then System.exit(1)
+
+  method runTool(tool=String, keyPath=Path, sourcePath=Path, targetPath=Path, entryName=String) static returns int signals IOException,InterruptedException
+    javaName = String 'java'
+    if System.getProperty('os.name').startsWith('Windows') then javaName = 'java.exe'
+    javaPath = File(File(System.getProperty('java.home'),'bin'),javaName)
+    command = String[8]
+    command[0] = javaPath.getPath()
+    command[1] = '-cp'
+    command[2] = System.getProperty('java.class.path')
+    command[3] = tool
+    command[4] = keyPath.toString()
+    command[5] = sourcePath.toString()
+    command[6] = targetPath.toString()
+    command[7] = entryName
+    builder = ProcessBuilder(command)
+    builder.inheritIO()
+    child = builder.start()
+    return child.waitFor()
 
   method writeFile(path=Path, data=byte[]) static signals IOException,FileNotFoundException
     out = FileOutputStream(path.toFile())
