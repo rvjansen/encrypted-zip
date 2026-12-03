@@ -77,7 +77,7 @@ class Zip
       do
         i = fileNames.iterator()
         loop while i.hasNext()
-          f = File(String i.next()).getCanonicalFile()
+	  f = File(i.next().toString()).getCanonicalFile()
           if f.toPath().equals(dest) then signal IOException('Input is output archive')
           source = FileInputStream(f)
           do
@@ -89,7 +89,7 @@ class Zip
         end
         i = ddNames.iterator()
         loop while i.hasNext()
-          dd = String i.next()
+	  dd = i.next().toString()
           zf = ZFile('//DD:'dd,'rb')
           do
             source = zf.getInputStream()

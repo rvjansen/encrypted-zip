@@ -1,0 +1,146 @@
+import java.io.
+import java.util.Arrays
+import java.util.Random
+import java.util.zip.
+import java.nio.file.
+import java.nio.file.attribute.FileAttribute
+import java.security.GeneralSecurityException
+import javax.crypto.AEADBadTagException
+
+/** Self-contained EZIP regression tests. No production data or keys. */
+class ZipTest
+  properties private static
+    passed = int 0
+    failed = int 0
+
+  method main(args=String[]) static
+    root = Files.createTempDirectory('ezip-test-',FileAttribute[0])
+    say 'Test workspace:' root.toString()
+    key = byte[32]
+    wrong = byte[32]
+    -- Deterministic TEST keys only; never use these in production.
+    Random(12345).nextBytes(key)
+    wrong = Arrays.copyOf(key,key.length)
+    if wrong[0] = 127 then
+      wrong[0] = byte -128
+    else
+      wrong[0] = byte (wrong[0] + 1)
+    data = byte[196625]
+    Random(54321).nextBytes(data)
+    names = String[4]
+    names[0] = 'text.txt'
+    names[1] = 'empty.bin'
+    names[2] = 'binary.bin'
+    names[3] = 'large.bin'
+    writeFile(root.resolve(names[0]),String('NetRexx EZIP regression test').getBytes('UTF-8'))
+    writeFile(root.resolve(names[1]),byte[0])
+    binary = byte[256]
+    loop i=0 to 255
+      if i < 128 then
+	binary[i] = byte i
+      else
+	binary[i] = byte (i - 256)
+    end
+    writeFile(root.resolve(names[2]),binary)
+    writeFile(root.resolve(names[3]),data)
+    loop encrypted=0 to 1
+      do
+        archive = root.resolve(String('archive-'encrypted'.zip'))
+        destination = root.resolve(String('extract-'encrypted))
+        z = Zip(Rexx archive.toString())
+        if encrypted = 1 then z.setEncryptionKey(key)
+        loop i=0 to names.length-1
+          z.add(root.resolve(names[i]).toFile())
+        end
+        z.create()
+        u = Unzip(Rexx archive.toString())
+        if encrypted = 1 then u.setEncryptionKey(key)
+        u.extract(Rexx destination.toString())
+        loop i=0 to names.length-1
+          check('Round trip mode='encrypted names[i],Arrays.equals(Files.readAllBytes(root.resolve(names[i])),Files.readAllBytes(destination.resolve(names[i]))))
+        end
+        if encrypted = 1 then do
+          badDir = root.resolve('wrong-key')
+          rejected = boolean 0
+          do
+            bad = Unzip(Rexx archive.toString())
+            bad.setEncryptionKey(wrong)
+            bad.extract(Rexx badDir.toString())
+          catch GeneralSecurityException
+            rejected = 1
+          end
+          check('Archive rejects wrong key',rejected)
+          check('No file published on wrong key',Files.exists(badDir.resolve(names[0]),LinkOption[0]) = 0)
+          rejected = 0
+          do
+            bad = Unzip(Rexx archive.toString())
+            bad.extract(Rexx root.resolve('no-key').toString())
+          catch GeneralSecurityException
+            rejected = 1
+          end
+          check('Archive rejects missing key',rejected)
+        end
+      catch otherEx=Exception
+        check('Archive round trip mode='encrypted,0)
+        otherEx.printStackTrace()
+      end
+    end
+    -- Exercise crypto independently of ZIP framing.
+    sizes = Rexx "0 1 65535 65536 65537 196625"
+    loop j=1 to sizes.words()
+      size = int sizes.word(j)
+      do
+        plain = Arrays.copyOf(data,int size)
+        buffer = ByteArrayOutputStream()
+        ZipCrypto.encrypt(ByteArrayInputStream(plain),buffer,key,'test.bin')
+        encoded = buffer.toByteArray()
+        decoded = ByteArrayOutputStream()
+        ZipCrypto.decrypt(ByteArrayInputStream(encoded),decoded,key,'test.bin')
+        check('Crypto round trip length='size,Arrays.equals(plain,decoded.toByteArray()))
+        if size = 196625 then do
+          damaged = Arrays.copyOf(encoded,encoded.length)
+          damaged[45] = byte (damaged[45] + 1)
+          reject('Modified ciphertext',damaged,key,'test.bin')
+          reject('Truncated authentication tag',Arrays.copyOf(encoded,encoded.length-1),key,'test.bin')
+          reject('Missing end record',Arrays.copyOf(encoded,encoded.length-24),key,'test.bin')
+          reject('Wrong key',encoded,wrong,'test.bin')
+          reject('Renamed entry',encoded,key,'renamed.bin')
+          reject('Trailing data',Arrays.copyOf(encoded,encoded.length+1),key,'test.bin')
+        end
+      catch otherEx=Exception
+        check('Crypto round trip length='size,0)
+        otherEx.printStackTrace()
+      end
+    end
+    say 'Passed:' passed 'Failed:' failed
+    say 'Workspace retained:' root.toString()
+    if failed > 0 then System.exit(1)
+
+  method writeFile(path=Path, data=byte[]) static signals IOException,FileNotFoundException
+    out = FileOutputStream(path.toFile())
+    do
+      out.write(data)
+    finally
+      out.close()
+    end
+
+  method check(label_=Rexx, ok=boolean) static
+    if ok then do
+      passed = passed + 1
+      say 'PASS' label_
+    end
+    else do
+      failed = failed + 1
+      say 'FAIL' label_
+    end
+
+  method reject(label_=Rexx, encoded=byte[], key=byte[], entryName=String) static
+    rejected = boolean 0
+    do
+      ZipCrypto.decrypt(ByteArrayInputStream(encoded),ByteArrayOutputStream(),key,entryName)
+    catch GeneralSecurityException
+      rejected = 1
+    catch IOException
+      rejected = 1
+    end
+    check(label_,rejected)

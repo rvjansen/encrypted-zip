@@ -15,5 +15,7 @@ rule javac
 build Zip.class : nrc Zip.nrx | ZipCrypto.class
 build ZipCrypto.class : nrc ZipCrypto.nrx
 build Unzip.class : nrc Unzip.nrx | ZipCrypto.class
+build ZipTest.class : nrc ZipTest.nrx | ZipCrypto.class Zip.class Unzip.class
+
 
 
