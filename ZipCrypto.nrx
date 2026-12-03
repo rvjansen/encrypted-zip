@@ -12,14 +12,14 @@ class ZipCrypto
     marker = int 1163544912
     version = int 1
 
-  method entryKey(key=byte[], salt=byte[]) static returns SecretKeySpec signals GeneralSecurityException
+  method entryKey(key=byte[], salt=byte[]) static returns SecretKeySpec signals NoSuchAlgorithmException,InvalidKeyException
     if key.length <> 32 then signal IllegalArgumentException('AES key must be 32 bytes')
-    mac = Mac.getInstance('HmacSHA256')
-    mac.init(SecretKeySpec(key,'HmacSHA256'))
-    mac.update(String('EZIP-v1').getBytes(StandardCharsets.UTF_8))
-    return SecretKeySpec(mac.doFinal(salt),'AES')
-
-  method cipherFor(key=SecretKeySpec, seq=long, size=int, name=String, mode=int) static returns Cipher signals GeneralSecurityException
+    hmac = Mac.getInstance('HmacSHA256')
+    hmac.init(SecretKeySpec(key,'HmacSHA256'))
+    hmac.update(String('EZIP-v1').getBytes(StandardCharsets.UTF_8))
+    return SecretKeySpec(hmac.doFinal(salt),'AES')
+    
+  method cipherFor(key=SecretKeySpec, seq=long, size=int, name=String, mode=int) static returns Cipher signals NoSuchAlgorithmException,NoSuchPaddingException,InvalidKeyException,InvalidAlgorithmParameterException
     nonce = ByteBuffer.allocate(12).putInt(0).putLong(seq).array()
     c = Cipher.getInstance('AES/GCM/NoPadding')
     c.init(mode,key,GCMParameterSpec(128,nonce))
@@ -27,7 +27,7 @@ class ZipCrypto
     c.updateAAD(name.getBytes(StandardCharsets.UTF_8))
     return c
 
-  method encrypt(source=InputStream, target=OutputStream, key=byte[], name=String) static signals IOException,GeneralSecurityException
+  method encrypt(source=InputStream, target=OutputStream, key=byte[], name=String) static signals IOException
     d = DataOutputStream(target)
     salt = byte[32]
     random = SecureRandom()
@@ -60,7 +60,7 @@ class ZipCrypto
     d.write(encrypted)
     d.flush()
 
-  method decrypt(source=InputStream, target=OutputStream, key=byte[], name=String) static signals IOException,GeneralSecurityException
+  method decrypt(source=InputStream, target=OutputStream, key=byte[], name=String) static signals IOException
     d = DataInputStream(source)
     if d.readInt() <> marker then signal IOException('Invalid EZIP marker')
     if d.readUnsignedByte() <> version then signal IOException('Unsupported EZIP version')

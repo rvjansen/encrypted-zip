@@ -1,0 +1,19 @@
+classpath=.:/Users/rvjansen/apps/netrexx-code/build/lib/NetRexxC.jar:/Users/rvjansen/lib/ibmjzos-2.4.11.2.jar
+
+rule nrc
+     command = nrc -noverbose -warnexit0 -cp $classpath $in
+
+rule nrx
+     command = nrx -cp $classpath $in
+
+rule antlr
+     command = java -cp $classpath  -jar lib/antlr-4.5.3-complete.jar $in
+
+rule javac
+     command = javac -Xlint:-options -proc:none -implicit:class $in
+
+build Zip.class : nrc Zip.nrx | ZipCrypto.class
+build ZipCrypto.class : nrc ZipCrypto.nrx
+build Unzip.class : nrc Unzip.nrx | ZipCrypto.class
+
+

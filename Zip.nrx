@@ -50,7 +50,7 @@ class Zip
       f.deleteOnExit()
     end
 
-  method writeEntry(out=ZipOutputStream, source=InputStream, entryName=String) private signals IOException,GeneralSecurityException
+  method writeEntry(out=ZipOutputStream, source=InputStream, entryName=String) private signals IOException
     e = ZipEntry(entryName)
     if key <> null then do
       -- Private extra field 0x455a, length 4, ASCII EZIP
@@ -66,7 +66,7 @@ class Zip
     else ZipCrypto.encrypt(source,out,key,entryName)
     out.closeEntry()
 
-  method create() signals IOException,GeneralSecurityException,ZFileException
+  method create() signals IOException,ZFileException
     createcalled = 0
     originals.clear()
     source = InputStream

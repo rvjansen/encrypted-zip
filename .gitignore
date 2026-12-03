@@ -1,9 +1,6 @@
 # Compiled class file
 *.class
 
-# Emacs backups
-*.nrx~
-
 # Log file
 *.log
 
