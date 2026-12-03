@@ -1,0 +1,89 @@
+import java.io.
+import java.util.
+import java.util.zip.
+import java.nio.file.
+import java.nio.file.attribute.FileAttribute
+import java.security.GeneralSecurityException
+
+class Unzip
+  properties private
+    name = String
+    key = byte[]
+
+  method Unzip(name_=Rexx)
+    name = String name_
+
+  method setEncryptionKey(key_=byte[])
+    if key_.length <> 32 then signal IllegalArgumentException('AES key must be 32 bytes')
+    key = Arrays.copyOf(key_,key_.length)
+
+  method encrypted(e=ZipEntry) private static returns boolean signals IOException
+    x = e.getExtra()
+    if x = null then return 0
+    p = int 0
+    loop while p+4 <= x.length
+      id = Byte.toUnsignedInt(x[p]) + 256 * Byte.toUnsignedInt(x[p+1])
+      n = Byte.toUnsignedInt(x[p+2]) + 256 * Byte.toUnsignedInt(x[p+3])
+      if p+4+n > x.length then signal IOException('Invalid extra field')
+      if id = 17754 then do
+        if n <> 4 then signal IOException('Invalid EZIP extra field')
+        if x[p+4] <> 69 | x[p+5] <> 90 | x[p+6] <> 73 | x[p+7] <> 80 then signal IOException('Invalid EZIP extra field')
+        return 1
+      end
+      p = p+4+n
+    end
+    return 0
+
+  method list() signals IOException
+    z = ZipFile(name)
+    do
+      entries = z.entries()
+      loop while entries.hasMoreElements()
+        e = ZipEntry entries.nextElement()
+        say e.getName()
+      end
+    finally
+      z.close()
+    end
+
+  method extract(directory=Rexx) signals IOException,GeneralSecurityException
+    root = File(String directory).toPath().toAbsolutePath().normalize()
+    Files.createDirectories(root,FileAttribute[0])
+    z = ZipFile(name)
+    do
+      entries = z.entries()
+      loop while entries.hasMoreElements()
+        e = ZipEntry entries.nextElement()
+        entryName = e.getName()
+        -- Deliberately accept only flat file names in this first version.
+        if e.isDirectory() | entryName.length() = 0 | entryName.indexOf('/') >= 0 | entryName.indexOf(92) >= 0 | entryName.indexOf(':') >= 0 | entryName = '.' | entryName = '..' then signal IOException('Unsafe or unsupported entry name:' entryName)
+        dest = root.resolve(entryName)
+	tmp = Files.createTempFile(root,'.ezip-','.tmp',FileAttribute[0])
+        do
+          source = z.getInputStream(e)
+          do
+	    target = FileOutputStream(tmp.toFile())
+            do
+              if encrypted(e) then do
+                if key = null then signal GeneralSecurityException('Encryption key required')
+                ZipCrypto.decrypt(source,target,key,entryName)
+              end
+              else do
+                if key <> null then signal GeneralSecurityException('Unencrypted entry in encrypted extraction')
+                source.transferTo(target)
+              end
+            finally
+              target.close()
+            end
+          finally
+            source.close()
+          end
+          -- No replacement of existing files.
+	  Files.move(tmp,dest,CopyOption[0])
+        finally
+          Files.deleteIfExists(tmp)
+        end
+      end
+    finally
+      z.close()
+    end

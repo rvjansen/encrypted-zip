@@ -1,0 +1,91 @@
+import java.io.
+import java.util.zip.
+import java.security.
+import javax.crypto.
+import javax.crypto.spec.
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+
+class ZipCrypto
+  properties constant
+    blockSize = int 65536
+    marker = int 1163544912
+    version = int 1
+
+  method entryKey(key=byte[], salt=byte[]) static returns SecretKeySpec signals GeneralSecurityException
+    if key.length <> 32 then signal IllegalArgumentException('AES key must be 32 bytes')
+    mac = Mac.getInstance('HmacSHA256')
+    mac.init(SecretKeySpec(key,'HmacSHA256'))
+    mac.update(String('EZIP-v1').getBytes(StandardCharsets.UTF_8))
+    return SecretKeySpec(mac.doFinal(salt),'AES')
+
+  method cipherFor(key=SecretKeySpec, seq=long, size=int, name=String, mode=int) static returns Cipher signals GeneralSecurityException
+    nonce = ByteBuffer.allocate(12).putInt(0).putLong(seq).array()
+    c = Cipher.getInstance('AES/GCM/NoPadding')
+    c.init(mode,key,GCMParameterSpec(128,nonce))
+    c.updateAAD(ByteBuffer.allocate(16).putInt(marker).putInt(version).putInt(size).putInt(0).array())
+    c.updateAAD(name.getBytes(StandardCharsets.UTF_8))
+    return c
+
+  method encrypt(source=InputStream, target=OutputStream, key=byte[], name=String) static signals IOException,GeneralSecurityException
+    d = DataOutputStream(target)
+    salt = byte[32]
+    random = SecureRandom()
+    random.nextBytes(salt)
+    k = entryKey(key,salt)
+    d.writeInt(marker)
+    d.writeByte(version)
+    d.write(salt)
+    buf = byte[blockSize]
+    seq = long 0
+    loop forever
+      n = source.readNBytes(buf,0,buf.length)
+      if n = 0 then leave
+      b = ByteArrayOutputStream()
+      z = DeflaterOutputStream(b)
+      z.write(buf,0,n)
+      z.close()
+      packed = b.toByteArray()
+      c = cipherFor(k,seq,n,name,Cipher.ENCRYPT_MODE)
+      encrypted = c.doFinal(packed)
+      d.writeInt(n)
+      d.writeInt(encrypted.length)
+      d.write(encrypted)
+      seq = seq + 1
+    end
+    c = cipherFor(k,seq,0,name,Cipher.ENCRYPT_MODE)
+    encrypted = c.doFinal(byte[0])
+    d.writeInt(0)
+    d.writeInt(encrypted.length)
+    d.write(encrypted)
+    d.flush()
+
+  method decrypt(source=InputStream, target=OutputStream, key=byte[], name=String) static signals IOException,GeneralSecurityException
+    d = DataInputStream(source)
+    if d.readInt() <> marker then signal IOException('Invalid EZIP marker')
+    if d.readUnsignedByte() <> version then signal IOException('Unsupported EZIP version')
+    salt = byte[32]
+    d.readFully(salt)
+    k = entryKey(key,salt)
+    seq = long 0
+    loop forever
+      n = d.readInt()
+      m = d.readInt()
+      if n < 0 | n > blockSize | m < 16 | m > blockSize + 1024 then signal IOException('Invalid EZIP block size')
+      if n = 0 & m <> 16 then signal IOException('Invalid EZIP terminator')
+      encrypted = byte[m]
+      d.readFully(encrypted)
+      c = cipherFor(k,seq,n,name,Cipher.DECRYPT_MODE)
+      packed = c.doFinal(encrypted)
+      if n = 0 then do
+        if packed.length <> 0 then signal IOException('Invalid EZIP terminator')
+        if d.read() <> -1 then signal IOException('Trailing EZIP data')
+        leave
+      end
+      z = InflaterInputStream(ByteArrayInputStream(packed))
+      plain = z.readNBytes(n+1)
+      z.close()
+      if plain.length <> n then signal IOException('Invalid decompressed length')
+      target.write(plain)
+      seq = seq + 1
+    end

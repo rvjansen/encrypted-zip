@@ -1,0 +1,111 @@
+import java.io.
+import java.util.
+import java.util.zip.
+import java.nio.file.
+import java.nio.file.attribute.FileAttribute
+import java.security.GeneralSecurityException
+import com.ibm.jzos.
+
+class Zip
+  properties indirect
+    fileNames = ArrayList
+    extra = ArrayList
+    name = Rexx
+  properties private
+    ddNames = ArrayList
+    createcalled = boolean
+    key = byte[]
+    originals = ArrayList
+
+  method Zip()
+    fileNames = ArrayList()
+    extra = ArrayList()
+    ddNames = ArrayList()
+    originals = ArrayList()
+
+  method Zip(name_)
+    this()
+    this.name = name_
+
+  method add(name_=String)
+    add(Rexx name_)
+  method add(name_)
+    fileNames.add(name_)
+  method add(name_=File)
+    add(Rexx name_.getPath())
+  method addDD(name_=String)
+    addDD(Rexx name_)
+  method addDD(name_)
+    ddNames.add(name_)
+
+  method setEncryptionKey(key_=byte[])
+    if key_.length <> 32 then signal IllegalArgumentException('AES key must be 32 bytes')
+    key = Arrays.copyOf(key_,key_.length)
+
+  method deleteOriginals()
+    if createcalled = 0 then return
+    i = originals.iterator()
+    loop while i.hasNext()
+      f = File(String i.next())
+      f.deleteOnExit()
+    end
+
+  method writeEntry(out=ZipOutputStream, source=InputStream, entryName=String) private signals IOException,GeneralSecurityException
+    e = ZipEntry(entryName)
+    if key <> null then do
+      -- Private extra field 0x455a, length 4, ASCII EZIP
+      x = byte[8]
+      x[0] = byte 90; x[1] = byte 69; x[2] = byte 4
+      x[4] = byte 69; x[5] = byte 90; x[6] = byte 73; x[7] = byte 80
+      e.setExtra(x)
+      out.setLevel(0)
+    end
+    else out.setLevel(Deflater.DEFAULT_COMPRESSION)
+    out.putNextEntry(e)
+    if key = null then source.transferTo(out)
+    else ZipCrypto.encrypt(source,out,key,entryName)
+    out.closeEntry()
+
+  method create() signals IOException,GeneralSecurityException,ZFileException
+    createcalled = 0
+    originals.clear()
+    source = InputStream
+    dest = File(String name).toPath().toAbsolutePath().normalize()
+    tmp = Files.createTempFile(dest.getParent(),'.ezip-','.tmp',FileAttribute[0])
+    do
+      out = ZipOutputStream(FileOutputStream(tmp.toFile()))
+      do
+        i = fileNames.iterator()
+        loop while i.hasNext()
+          f = File(String i.next()).getCanonicalFile()
+          if f.toPath().equals(dest) then signal IOException('Input is output archive')
+          source = FileInputStream(f)
+          do
+            writeEntry(out,source,f.getName())
+          finally
+            source.close()
+          end
+          originals.add(f.getPath())
+        end
+        i = ddNames.iterator()
+        loop while i.hasNext()
+          dd = String i.next()
+          zf = ZFile('//DD:'dd,'rb')
+          do
+            source = zf.getInputStream()
+            writeEntry(out,source,dd)
+          finally
+            zf.close()
+          end
+        end
+      finally
+        out.close()
+      end
+      moveOptions = CopyOption[2]
+      moveOptions[0] = StandardCopyOption.ATOMIC_MOVE
+      moveOptions[1] = StandardCopyOption.REPLACE_EXISTING
+      Files.move(tmp,dest,moveOptions)
+      createcalled = 1
+    finally
+      Files.deleteIfExists(tmp)
+    end
