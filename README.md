@@ -1,6 +1,6 @@
-# EZIP prototype
+# EZIP: An encrypted zip/unzip tool
 
-NetRexx sources; Java 11 or later; IBM JZOS required to compile Zip. Not compiled or tested. Private format, not WinZip AES. Compile ZipCrypto first, then Zip and Unzip with the NetRexx runtime and JZOS on the classpath.
+NetRexx sources; Java 11 or later; IBM JZOS required to compile Zip. Private format, not WinZip AES. Compile ZipCrypto first, then Zip and Unzip with the NetRexx runtime and JZOS on the classpath. A ninja buildfile is provided.
 
 Use Zip('archive.zip'), add(path), addDD('INPUT0'), setEncryptionKey(byte[32]) with a securely provisioned random key, then create(). Use Unzip('archive.zip'), setEncryptionKey(theSameKey), extract('output'). Omit the key for ordinary archives. Never use an all-zero or human-chosen key. No command-line key handling is provided. DD inputs are explicit and binary; output is a filesystem file. Archive names are basenames or DD names; extraction accepts flat names only, into a trusted directory. No overwrite on extraction. Archive creation requires atomic move support. Deletion on exit retains the original API but should only be used when inputs cannot be changed or replaced by other processes.
 

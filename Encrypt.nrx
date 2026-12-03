@@ -1,0 +1,55 @@
+import java.io.
+import java.nio.file.
+import java.nio.file.attribute.FileAttribute
+import java.util.Arrays
+
+/** Standalone EZIP encryption using the existing ZipCrypto format. */
+class Encrypt
+
+  method main(args=String[]) static
+    if args.length < 3 | args.length > 4 then do
+      System.err.println('Usage: java Encrypt key.bin input output [entry-name]')
+      System.exit(2)
+      return
+    end
+    status = int 0
+    key = byte[] null
+    do
+      keyInput = FileInputStream(args[0])
+      do
+        key = keyInput.readNBytes(33)
+      finally
+        keyInput.close()
+      end
+      if key.length <> 32 then signal IOException('Key file must contain exactly 32 bytes')
+      inputFile = File(args[1])
+      dest = File(args[2]).toPath().toAbsolutePath().normalize()
+      entryName = inputFile.getName()
+      if args.length = 4 then entryName = args[3]
+      if entryName.length() = 0 then signal IOException('Empty entry name')
+      if Files.exists(dest,LinkOption[0]) then signal IOException('Output already exists')
+      tmp = Files.createTempFile(dest.getParent(),'.ezip-','.tmp',FileAttribute[0])
+      do
+        source = FileInputStream(inputFile)
+        do
+          target = FileOutputStream(tmp.toFile())
+          do
+            ZipCrypto.encrypt(source,target,key,entryName)
+          finally
+            target.close()
+          end
+        finally
+          source.close()
+        end
+        Files.move(tmp,dest,CopyOption[0])
+      finally
+        Files.deleteIfExists(tmp)
+      end
+    catch failure=Exception
+      System.err.println(failure.toString())
+      status = 1
+    finally
+      zeroByte = byte 0
+      if key \= null then Arrays.fill(key,zeroByte)
+    end
+    if status <> 0 then System.exit(status)
