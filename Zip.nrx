@@ -33,6 +33,32 @@ class Zip
     fileNames.add(name_)
   method add(name_=File)
     add(Rexx name_.getPath())
+
+    -- Add regular files directly in a directory (not recursive).
+  method addDirectory(directory=Rexx) returns int signals IOException
+    dir = File(String directory)
+    if dir.isDirectory() = 0 then -
+       signal IOException('Not a directory:' directory)
+    
+       entries = dir.listFiles()
+       if entries = null then -
+	  signal IOException('Cannot list directory:' directory)
+       
+	  Arrays.sort(entries)
+	  count = int 0
+	  
+	  loop i=0 to entries.length-1
+	    f = entries[i]
+	    if f.isFile() then do
+              if Files.isSymbolicLink(f.toPath()) = 0 then do
+		add(f)
+		count = count + 1
+              end
+	    end
+    end
+	  
+    return count
+
   method addDD(name_=String)
     addDD(Rexx name_)
   method addDD(name_)

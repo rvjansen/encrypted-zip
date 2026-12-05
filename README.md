@@ -11,3 +11,17 @@ ZIP extra field 0x455a (little endian), four ASCII bytes EZIP. Outer ZIP uses DE
 No archive-level authentication: whole entries can be removed or replaced with another valid entry of the same name under the same master key. Metadata is visible. Extraction publishes each file after its own verification, not the entire archive transactionally. A key supplied to Unzip requires all entries to be encrypted. Ordinary ZIP extraction does not explicitly verify CRC in this prototype.
 
 Before production: compile with target NetRexx/JZOS, test empty and large files, binary DDs, multiple entries, wrong key, truncation, reordered blocks, modified names, stripped extra fields, duplicate names, failed writes, and original-file deletion. Review format and provider behavior independently.
+
+## How to provision a key
+
+```sh
+umask 077
+openssl rand -out key.bin 32
+```
+
+This will record a key in the file `key.bin`.
+The length of this key can be verified with
+
+```sh
+wc -c key.bin
+```

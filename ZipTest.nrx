@@ -85,6 +85,59 @@ class ZipTest
         otherEx.printStackTrace()
       end
     end
+    -- Exercise addDirectory in both archive modes.
+    do
+      sourceDir = Files.createDirectory(root.resolve('directory-source'),FileAttribute[0])
+      nestedDir = Files.createDirectory(sourceDir.resolve('nested'),FileAttribute[0])
+      writeFile(nestedDir.resolve('ignored.txt'),data)
+      writeFile(sourceDir.resolve('.hidden'),binary)
+      loop i=0 to names.length-1
+        writeFile(sourceDir.resolve(names[i]),Files.readAllBytes(root.resolve(names[i])))
+      end
+      loop encrypted=0 to 1
+        archive = root.resolve(String('directory-'encrypted'.zip'))
+        destination = root.resolve(String('directory-extract-'encrypted))
+        z = Zip(Rexx archive.toString())
+        if encrypted = 1 then z.setEncryptionKey(key)
+        count = z.addDirectory(Rexx sourceDir.toString())
+        check('addDirectory count mode='encrypted,count = names.length + 1)
+        z.create()
+        directoryZip = ZipFile(archive.toFile())
+        do
+          check('addDirectory ZIP entry count mode='encrypted,directoryZip.size() = names.length + 1)
+          check('addDirectory excludes nested file mode='encrypted,directoryZip.getEntry('ignored.txt') = null)
+        finally
+          directoryZip.close()
+        end
+        u = Unzip(Rexx archive.toString())
+        if encrypted = 1 then u.setEncryptionKey(key)
+        u.extract(Rexx destination.toString())
+        loop i=0 to names.length-1
+          check('addDirectory round trip mode='encrypted names[i],Arrays.equals(Files.readAllBytes(sourceDir.resolve(names[i])),Files.readAllBytes(destination.resolve(names[i]))))
+        end
+        check('addDirectory hidden file mode='encrypted,Arrays.equals(binary,Files.readAllBytes(destination.resolve('.hidden'))))
+      end
+      emptyDir = Files.createDirectory(root.resolve('directory-empty'),FileAttribute[0])
+      z = Zip(Rexx root.resolve('directory-unused.zip').toString())
+      check('addDirectory empty directory',z.addDirectory(Rexx emptyDir.toString()) = 0)
+      rejected = boolean 0
+      do
+        z.addDirectory(Rexx root.resolve('directory-missing').toString())
+      catch IOException
+        rejected = 1
+      end
+      check('addDirectory rejects missing directory',rejected)
+      rejected = 0
+      do
+        z.addDirectory(Rexx sourceDir.resolve(names[0]).toString())
+      catch IOException
+        rejected = 1
+      end
+      check('addDirectory rejects regular file as directory',rejected)
+    catch directoryEx=Exception
+      check('addDirectory tests',0)
+      directoryEx.printStackTrace()
+    end
     -- Exercise crypto independently of ZIP framing.
     sizes = Rexx "0 1 65535 65536 65537 196625"
     loop j=1 to sizes.words()
