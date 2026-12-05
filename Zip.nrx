@@ -56,11 +56,11 @@ class Zip
               end
 	    end
     end
-	  
     return count
 
   method addDD(name_=String)
     addDD(Rexx name_)
+
   method addDD(name_)
     ddNames.add(name_)
 
