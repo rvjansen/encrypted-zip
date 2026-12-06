@@ -3,7 +3,8 @@ import java.util.
 import java.util.zip.
 import java.nio.file.
 import java.nio.file.attribute.FileAttribute
-import java.security.GeneralSecurityException
+import java.security.
+import javax.crypto.
 
 class Unzip
   properties private
@@ -34,14 +35,142 @@ class Unzip
     end
     return 0
 
+  method main(args=String[]) static
+    status = int 0
+    rawKey = byte[] null
+    do
+      if args.length < 2 | args.length > 3 then do
+        usage()
+        System.exit(2)
+        return
+      end
+      mode = Rexx args[0]
+      if mode <> '-l' & mode <> '-v' & mode <> '-t' then do
+        usage()
+        System.exit(2)
+        return
+      end
+      if args.length = 3 & mode <> '-t' then do
+        usage()
+        System.exit(2)
+        return
+      end
+      u = Unzip(Rexx args[1])
+      if args.length = 3 then do
+        keyInput = FileInputStream(args[2])
+        do
+          rawKey = keyInput.readNBytes(33)
+        finally
+          keyInput.close()
+        end
+        u.setEncryptionKey(rawKey)
+      end
+      select
+        when mode = '-l' then u.list()
+        when mode = '-v' then u.list(1)
+        otherwise u.test()
+      end
+    catch failure=Exception
+      System.err.println(failure.toString())
+      status = 1
+    finally
+      zeroByte = byte 0
+      if rawKey <> null then Arrays.fill(rawKey,zeroByte)
+    end
+    if status <> 0 then System.exit(status)
+
+  method usage() private static
+    System.err.println('Usage: java Unzip -l|-v archive.zip')
+    System.err.println('       java Unzip -t archive.zip [key.bin]')
+
   method list() signals IOException
+    list(0)
+
+  method list(verbose=boolean) signals IOException
+    z = ZipFile(name)
+    do
+      totalPayload = long 0
+      totalPacked = long 0
+      encryptedCount = int 0
+      if verbose then do
+        say 'Archive:' name
+        say 'Physical size:' File(name).length() 'bytes'
+        say 'Entries:' z.size()
+        if z.getComment() <> null then say 'Comment:' z.getComment()
+        say 'Payload bytes | ZIP compressed bytes | CRC-32 | Method | Modified | Type | Name'
+      end
+      entries = z.entries()
+      loop while entries.hasMoreElements()
+        e = ZipEntry entries.nextElement()
+        if verbose then do
+          kind = Rexx 'ZIP'
+          if encrypted(e) then do
+            kind = 'EZIP'
+            encryptedCount = encryptedCount + 1
+          end
+          compression = Rexx e.getMethod()
+          if e.getMethod() = ZipEntry.STORED then compression = 'STORED'
+          if e.getMethod() = ZipEntry.DEFLATED then compression = 'DEFLATE'
+          say e.getSize() '|' e.getCompressedSize() '|' Long.toHexString(e.getCrc()) '|' compression '|' e.getLastModifiedTime() '|' kind '|' e.getName()
+          totalPayload = totalPayload + e.getSize()
+          totalPacked = totalPacked + e.getCompressedSize()
+        end
+        else say e.getName()
+      end
+      if verbose then do
+        say 'Total payload bytes:' totalPayload
+        say 'Total ZIP compressed bytes:' totalPacked
+        say 'Encrypted entries:' encryptedCount
+        say 'Unencrypted entries:' z.size() - encryptedCount
+        if encryptedCount > 0 then do
+          say 'EZIP v1 format: AES-256-GCM, zlib, 128-bit tag, 65536-byte blocks'
+          say 'EZIP sizes describe encrypted payloads, not original documents.'
+        end
+        say 'Integrity and authentication: not verified'
+      end
+    finally
+      z.close()
+    end
+
+  -- Verify ZIP CRC and length, and authenticate EZIP entries with a key.
+  -- No files are created. A missing key is an error for encrypted entries.
+  method test() signals IOException,GeneralSecurityException,NoSuchAlgorithmException,InvalidKeyException,NoSuchPaddingException,InvalidAlgorithmParameterException,IllegalBlockSizeException,BadPaddingException
     z = ZipFile(name)
     do
       entries = z.entries()
       loop while entries.hasMoreElements()
         e = ZipEntry entries.nextElement()
-        say e.getName()
+        crc = CRC32()
+        source = CheckedInputStream(z.getInputStream(e),crc)
+        do
+          sink = OutputStream.nullOutputStream()
+          do
+            if encrypted(e) then do
+              if key = null then signal GeneralSecurityException('Encryption key required')
+              ZipCrypto.decrypt(source,sink,key,e.getName())
+              sizeInput = z.getInputStream(e)
+              do
+                length = sizeInput.transferTo(sink)
+              finally
+                sizeInput.close()
+              end
+              if length <> e.getSize() then signal IOException('ZIP size mismatch:' e.getName())
+            end
+            else do
+              if key <> null then signal GeneralSecurityException('Unencrypted entry in encrypted test')
+              length = source.transferTo(sink)
+              if length <> e.getSize() then signal IOException('ZIP size mismatch:' e.getName())
+            end
+            if crc.getValue() <> e.getCrc() then signal IOException('ZIP CRC mismatch:' e.getName())
+          finally
+            sink.close()
+          end
+        finally
+          source.close()
+        end
+        say 'OK' e.getName()
       end
+      say 'Archive test passed:' z.size() 'entries'
     finally
       z.close()
     end

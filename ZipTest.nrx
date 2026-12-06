@@ -138,6 +138,68 @@ class ZipTest
       check('addDirectory tests',0)
       directoryEx.printStackTrace()
     end
+    -- Exercise read-only archive inspection and verification.
+    do
+      loop mode=0 to 1
+        archive = root.resolve(String('archive-'mode'.zip'))
+        u = Unzip(Rexx archive.toString())
+        u.list()
+        u.list(1)
+        check('Read-only listings mode='mode,1)
+        if mode = 1 then u.setEncryptionKey(key)
+        u.test()
+        check('Archive verification mode='mode,1)
+      end
+      rejected = boolean 0
+      do
+        u = Unzip(Rexx root.resolve('archive-1.zip').toString())
+        u.test()
+      catch GeneralSecurityException
+        rejected = 1
+      end
+      check('Test rejects missing key',rejected)
+      rejected = 0
+      do
+        u.setEncryptionKey(wrong)
+        u.test()
+      catch GeneralSecurityException
+        rejected = 1
+      end
+      check('Test rejects wrong key',rejected)
+      -- Construct a valid STORED ZIP, then corrupt its payload only.
+      badArchive = root.resolve('bad-crc.zip')
+      payload = String('CRC test payload').getBytes('UTF-8')
+      checksum = CRC32()
+      checksum.update(payload)
+      zout = ZipOutputStream(FileOutputStream(badArchive.toFile()))
+      do
+        ze = ZipEntry('crc.txt')
+        ze.setMethod(ZipEntry.STORED)
+        ze.setSize(payload.length)
+        ze.setCompressedSize(payload.length)
+        ze.setCrc(checksum.getValue())
+        zout.putNextEntry(ze)
+        zout.write(payload)
+        zout.closeEntry()
+      finally
+        zout.close()
+      end
+      raw = Files.readAllBytes(badArchive)
+      offset = int (30 + Byte.toUnsignedInt(raw[26]) + 256 * Byte.toUnsignedInt(raw[27]) + Byte.toUnsignedInt(raw[28]) + 256 * Byte.toUnsignedInt(raw[29]))
+      raw[offset] = byte 0
+      writeFile(badArchive,raw)
+      rejected = 0
+      do
+        u = Unzip(Rexx badArchive.toString())
+        u.test()
+      catch IOException
+        rejected = 1
+      end
+      check('Test rejects corrupted ZIP CRC',rejected)
+    catch inspectionEx=Exception
+      check('Archive inspection tests',0)
+      inspectionEx.printStackTrace()
+    end
     -- Exercise crypto independently of ZIP framing.
     sizes = Rexx "0 1 65535 65536 65537 196625"
     loop j=1 to sizes.words()
