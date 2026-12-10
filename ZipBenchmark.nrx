@@ -1,0 +1,118 @@
+import java.io.
+import java.util.Random
+import java.util.zip.
+import java.nio.file.
+
+/** Standalone ZIP/EZIP space and throughput benchmark. */
+class ZipBenchmark
+
+  method main(args=String[]) static
+    fileCount = int 100
+    fileSize = int 1048576
+    do
+      if args.length > 2 then signal IllegalArgumentException('Too many arguments')
+      if args.length > 0 then fileCount = Integer.parseInt(args[0])
+      if args.length > 1 then fileSize = Integer.parseInt(args[1])
+      if fileCount <= 0 | fileSize <= 0 then signal IllegalArgumentException('Positive sizes required')
+    catch argEx=IllegalArgumentException
+      say 'Usage: java ZipBenchmark [filecount] [filesize-in-bytes]'
+      System.exit(2)
+      return
+    end
+    root = Files.createTempDirectory('ezip-benchmark-',java.nio.file.attribute.FileAttribute[0])
+    say 'Benchmark workspace:' root.toString()
+    say 'Files:' fileCount 'Bytes per file:' fileSize
+    key = byte[32]
+    -- Deterministic TEST key only; never use in production.
+    Random(12345).nextBytes(key)
+    testSpaceSavings(root,key,fileCount,fileSize)
+    Files.delete(root)
+
+  -- Estimate logical peak usage from actual archive entry sizes.
+  -- Use one disposable batch at a time; no production files are touched.
+  method testSpaceSavings(root=Path,key=byte[],fileCount=int,fileSize=int) static
+    loop mode=0 to 1
+      do
+        sourceDir = Files.createDirectory(root.resolve(String('space-source-'mode)),java.nio.file.attribute.FileAttribute[0])
+        archive = root.resolve(String('space-'mode'.zip'))
+        data = byte[fileSize]
+        rng = Random(98765)
+        entryNames = String[fileCount]
+        loop i=0 to fileCount-1
+          entryNames[i] = String('sample-'Rexx(i).right(10,'0')'.bin')
+          rng.nextBytes(data)
+          writeFile(sourceDir.resolve(entryNames[i]),data)
+        end
+        originalBytes = (long fileCount) * (long fileSize)
+        z = Zip(Rexx archive.toString())
+        if mode = 1 then z.setEncryptionKey(key)
+        check('Space benchmark input count mode='mode,z.addDirectory(Rexx sourceDir.toString()) = fileCount)
+        started = System.nanoTime()
+        z.createAndDelete()
+        elapsed = System.nanoTime() - started
+        archiveBytes = Files.size(archive)
+        conventionalBytes = originalBytes + archiveBytes
+        spaceZip = ZipFile(archive.toFile())
+        do
+          check('Space benchmark entry count mode='mode,spaceZip.size() = fileCount)
+          overheadBytes = archiveBytes
+          loop i=0 to fileCount-1
+            overheadBytes = overheadBytes - spaceZip.getEntry(String entryNames[i]).getCompressedSize()
+          end
+          -- Conservatively charge all framing overhead before the first entry.
+          remainingBytes = originalBytes
+          writtenBytes = overheadBytes
+          peakBytes = remainingBytes + writtenBytes
+          loop i=0 to fileCount-1
+            writtenBytes = writtenBytes + spaceZip.getEntry(String entryNames[i]).getCompressedSize()
+            currentBytes = remainingBytes + writtenBytes
+            if currentBytes > peakBytes then peakBytes = currentBytes
+            remainingBytes = remainingBytes - fileSize
+          end
+        finally
+          spaceZip.close()
+        end
+        savedPercent = (Rexx(conventionalBytes - peakBytes) * 100 / Rexx(conventionalBytes)).format(3,2).strip()
+        say 'Space benchmark mode='mode '(0=ZIP, 1=EZIP)'
+        say '  Original bytes:' originalBytes
+        say '  Archive bytes:' archiveBytes
+        say '  Conventional peak:' conventionalBytes 'bytes'
+        say '  Estimated progressive peak:' peakBytes 'bytes'
+        say '  Estimated peak space saved:' savedPercent'%'
+        say '  Archive / original:' (Rexx(archiveBytes)*100/Rexx(originalBytes)).format(8,2).strip()'%'
+        if elapsed > 0 then
+          say '  Throughput:' (Rexx(originalBytes)*1000000000/Rexx(elapsed)/1048576).format(12,2).strip() 'MiB/s'
+        say '  Archive creation time:' (Rexx(elapsed)/1000000000).format(8,2).strip() 'seconds'
+        allDeleted = boolean 1
+        loop i=0 to fileCount-1
+          if Files.exists(sourceDir.resolve(entryNames[i]),LinkOption[0]) then allDeleted = 0
+        end
+        check('Space benchmark originals deleted mode='mode,allDeleted)
+        u = Unzip(Rexx archive.toString())
+        if mode = 1 then u.setEncryptionKey(key)
+        u.test()
+        check('Space benchmark archive verified mode='mode,1)
+        -- Remove the large benchmark archive after successful verification.
+        Files.delete(archive)
+        Files.delete(sourceDir)
+      catch spaceEx=Exception
+        spaceEx.printStackTrace()
+        say 'Failed; workspace retained:' root.toString()
+        System.exit(1)
+      end
+    end
+
+  method writeFile(path=Path, data=byte[]) static signals IOException,FileNotFoundException
+    out = FileOutputStream(path.toFile())
+    do
+      out.write(data)
+    finally
+      out.close()
+    end
+
+  method check(label_=Rexx,ok=boolean) static
+    if ok then say 'PASS' label_
+    else do
+      say 'FAIL' label_
+      signal IllegalStateException(label_.toString())
+    end

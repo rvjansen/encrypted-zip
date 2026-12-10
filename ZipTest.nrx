@@ -14,7 +14,7 @@ class ZipTest
     failed = int 0
 
   method main(args=String[]) static
-    root = Files.createTempDirectory('ezip-test-',FileAttribute[0])
+    root = Files.createTempDirectory('ezip-test-',java.nio.file.attribute.FileAttribute[0])
     say 'Test workspace:' root.toString()
     key = byte[32]
     wrong = byte[32]
@@ -87,8 +87,8 @@ class ZipTest
     end
     -- Exercise addDirectory in both archive modes.
     do
-      sourceDir = Files.createDirectory(root.resolve('directory-source'),FileAttribute[0])
-      nestedDir = Files.createDirectory(sourceDir.resolve('nested'),FileAttribute[0])
+      sourceDir = Files.createDirectory(root.resolve('directory-source'),java.nio.file.attribute.FileAttribute[0])
+      nestedDir = Files.createDirectory(sourceDir.resolve('nested'),java.nio.file.attribute.FileAttribute[0])
       writeFile(nestedDir.resolve('ignored.txt'),data)
       writeFile(sourceDir.resolve('.hidden'),binary)
       loop i=0 to names.length-1
@@ -117,7 +117,7 @@ class ZipTest
         end
         check('addDirectory hidden file mode='encrypted,Arrays.equals(binary,Files.readAllBytes(destination.resolve('.hidden'))))
       end
-      emptyDir = Files.createDirectory(root.resolve('directory-empty'),FileAttribute[0])
+      emptyDir = Files.createDirectory(root.resolve('directory-empty'),java.nio.file.attribute.FileAttribute[0])
       z = Zip(Rexx root.resolve('directory-unused.zip').toString())
       check('addDirectory empty directory',z.addDirectory(Rexx emptyDir.toString()) = 0)
       rejected = boolean 0
@@ -200,6 +200,137 @@ class ZipTest
       check('Archive inspection tests',0)
       inspectionEx.printStackTrace()
     end
+    -- Destructive creation: use only disposable test copies.
+    do
+      loop mode=0 to 1
+        sourceDir = Files.createDirectory(root.resolve(String('progressive-'mode)),java.nio.file.attribute.FileAttribute[0])
+        destination = root.resolve(String('progressive-extract-'mode))
+        archive = root.resolve(String('progressive-'mode'.zip'))
+        loop i=0 to names.length-1
+          writeFile(sourceDir.resolve(names[i]),Files.readAllBytes(root.resolve(names[i])))
+        end
+        z = Zip(Rexx archive.toString())
+        if mode = 1 then z.setEncryptionKey(key)
+        check('Progressive input count mode='mode,z.addDirectory(Rexx sourceDir.toString()) = names.length)
+        -- Measure logical bytes, not filesystem allocation or actual peak usage.
+        originalBytes = long 0
+        loop i=0 to names.length-1
+          originalBytes = originalBytes + Files.size(sourceDir.resolve(names[i]))
+        end
+        z.createAndDelete()
+        archiveBytes = Files.size(archive)
+        conventionalBytes = originalBytes + archiveBytes
+        if conventionalBytes > 0 then do
+          -- Estimate peak with one entry in flight, using final ZIP sizes.
+          -- Charge all ZIP framing overhead upfront for a conservative estimate.
+          spaceZip = ZipFile(archive.toFile())
+          do
+            orderedNames = Arrays.copyOf(names,names.length)
+            Arrays.sort(orderedNames)
+            overheadBytes = archiveBytes
+            loop i=0 to orderedNames.length-1
+	      overheadBytes = overheadBytes - spaceZip.getEntry(String orderedNames[i]).getCompressedSize()
+            end
+            remainingBytes = originalBytes
+            writtenBytes = overheadBytes
+            peakBytes = remainingBytes + writtenBytes
+            loop i=0 to orderedNames.length-1
+	      writtenBytes = writtenBytes + spaceZip.getEntry(String orderedNames[i]).getCompressedSize()
+              currentBytes = remainingBytes + writtenBytes
+              if currentBytes > peakBytes then peakBytes = currentBytes
+	      remainingBytes = remainingBytes - Files.size(root.resolve(String orderedNames[i]))
+            end
+          finally
+            spaceZip.close()
+          end
+	  savedPercent = (Rexx(conventionalBytes - peakBytes) * 100 / Rexx(conventionalBytes)).format(3,2).strip()
+          say 'Progressive space mode='mode': original='originalBytes 'archive='archiveBytes 'bytes'
+          say '  Conventional peak:' conventionalBytes 'bytes'
+          say '  Estimated progressive peak:' peakBytes 'bytes'
+          say '  Estimated peak space saved:' savedPercent'%'
+        end
+        check('Progressive directory retained mode='mode,sourceDir.toFile().isDirectory())
+        u = Unzip(Rexx archive.toString())
+        if mode = 1 then u.setEncryptionKey(key)
+        u.test()
+        u.extract(Rexx destination.toString())
+        loop i=0 to names.length-1
+          check('Progressive source deleted mode='mode names[i],Files.exists(sourceDir.resolve(names[i]),LinkOption[0]) = 0)
+          check('Progressive round trip mode='mode names[i],Arrays.equals(Files.readAllBytes(root.resolve(names[i])),Files.readAllBytes(destination.resolve(names[i]))))
+        end
+      end
+      -- Preflight failure must not delete even the first valid input.
+      sourceDir = Files.createDirectory(root.resolve('progressive-invalid'),java.nio.file.attribute.FileAttribute[0])
+      original = sourceDir.resolve('keep.txt')
+      writeFile(original,binary)
+      archive = root.resolve('progressive-invalid.zip')
+      z = Zip(Rexx archive.toString())
+      z.add(original.toFile())
+      z.add(sourceDir.resolve('missing.txt').toFile())
+      rejected = boolean 0
+      do
+        z.createAndDelete()
+      catch IOException
+        rejected = 1
+      end
+      check('Progressive rejects missing input',rejected)
+      check('Progressive preflight retains original',Arrays.equals(binary,Files.readAllBytes(original)))
+      check('Progressive preflight publishes no archive',Files.exists(archive,LinkOption[0]) = 0)
+    catch progressiveEx=Exception
+      check('Progressive creation tests',0)
+      progressiveEx.printStackTrace()
+    end
+    -- CLI tests run in separate JVMs because main may call System.exit.
+    do
+      cliKey = root.resolve('cli-key.bin')
+      writeFile(cliKey,key)
+      loop mode=0 to 2
+        sourceDir = Files.createDirectory(root.resolve(String('cli-source-'mode)),java.nio.file.attribute.FileAttribute[0])
+        original = sourceDir.resolve('sample.bin')
+        writeFile(original,data)
+        archive = root.resolve(String('cli-'mode'.zip'))
+        destination = root.resolve(String('cli-extract-'mode))
+        select
+          when mode = 0 then do
+            cliArgs = String[4]
+            cliArgs[0] = '-9'; cliArgs[1] = '-q'
+          end
+          when mode = 1 then do
+            cliArgs = String[4]
+            cliArgs[0] = '-m'; cliArgs[1] = '-v'
+          end
+          otherwise do
+            cliArgs = String[5]
+            cliArgs[0] = '--delete-as-you-go'; cliArgs[1] = '--key'
+            cliArgs[2] = cliKey.toString()
+          end
+        end
+        cliArgs[cliArgs.length-2] = archive.toString()
+        cliArgs[cliArgs.length-1] = sourceDir.toString()
+        rc = runZip(cliArgs)
+        check('Zip CLI success mode='mode,rc = 0)
+        if rc = 0 then do
+          check('Zip CLI source retention mode='mode,(mode = 0 & original.toFile().exists()) | (mode <> 0 & original.toFile().exists() = 0))
+          u = Unzip(Rexx archive.toString())
+          if mode = 2 then u.setEncryptionKey(key)
+          u.test()
+          u.extract(Rexx destination.toString())
+          check('Zip CLI round trip mode='mode,Arrays.equals(data,Files.readAllBytes(destination.resolve('sample.bin'))))
+        end
+      end
+      cliArgs = String[1]
+      cliArgs[0] = '--help'
+      check('Zip CLI help',runZip(cliArgs) = 0)
+      cliArgs[0] = '--unknown-option'
+      check('Zip CLI invalid option',runZip(cliArgs) = 2)
+      cliArgs = String[2]
+      cliArgs[0] = root.resolve('cli-0.zip').toString()
+      cliArgs[1] = root.resolve('cli-source-0').toString()
+      check('Zip CLI refuses overwrite',runZip(cliArgs) = 1)
+    catch cliEx=Exception
+      check('Zip CLI tests',0)
+      cliEx.printStackTrace()
+    end
     -- Exercise crypto independently of ZIP framing.
     sizes = Rexx "0 1 65535 65536 65537 196625"
     loop j=1 to sizes.words()
@@ -237,8 +368,8 @@ class ZipTest
       wrongPath = root.resolve('wrong-key.bin')
       writeFile(keyPath,key)
       writeFile(wrongPath,wrong)
-      encDir = Files.createDirectory(root.resolve('standalone-encrypted'),FileAttribute[0])
-      decDir = Files.createDirectory(root.resolve('standalone-decrypted'),FileAttribute[0])
+      encDir = Files.createDirectory(root.resolve('standalone-encrypted'),java.nio.file.attribute.FileAttribute[0])
+      decDir = Files.createDirectory(root.resolve('standalone-decrypted'),java.nio.file.attribute.FileAttribute[0])
       loop i=0 to names.length-1
         original = root.resolve(names[i])
         encryptedFile = encDir.resolve(names[i])
@@ -265,7 +396,7 @@ class ZipTest
       check('Standalone existing output unchanged',Arrays.equals(Files.readAllBytes(root.resolve(names[0])),Files.readAllBytes(decDir.resolve(names[0]))))
       -- Extract raw encrypted entries using the standard Java ZIP reader.
       -- This deliberately bypasses our Unzip class.
-      rawDir = Files.createDirectory(root.resolve('raw-zip'),FileAttribute[0])
+      rawDir = Files.createDirectory(root.resolve('raw-zip'),java.nio.file.attribute.FileAttribute[0])
       rawZip = ZipFile(root.resolve('archive-1.zip').toFile())
       do
         loop i=0 to names.length-1
@@ -293,6 +424,23 @@ class ZipTest
     say 'Passed:' passed 'Failed:' failed
     say 'Workspace retained:' root.toString()
     if failed > 0 then System.exit(1)
+
+  method runZip(args=String[]) static returns int signals IOException,InterruptedException
+    javaName = String 'java'
+    if System.getProperty('os.name').startsWith('Windows') then javaName = 'java.exe'
+    javaPath = File(File(System.getProperty('java.home'),'bin'),javaName)
+    command = String[args.length+4]
+    command[0] = javaPath.getPath()
+    command[1] = '-cp'
+    command[2] = System.getProperty('java.class.path')
+    command[3] = 'Zip'
+    loop i=0 to args.length-1
+      command[i+4] = args[i]
+    end
+    builder = ProcessBuilder(command)
+    builder.inheritIO()
+    child = builder.start()
+    return child.waitFor()
 
   method runTool(tool=String, keyPath=Path, sourcePath=Path, targetPath=Path, entryName=String) static returns int signals IOException,InterruptedException
     javaName = String 'java'

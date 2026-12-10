@@ -6,6 +6,20 @@ import java.nio.file.attribute.FileAttribute
 import java.security.GeneralSecurityException
 import com.ibm.jzos.
 
+/**
+ * class Zip wraps the basics of making a multi-entry zipfile. FileNames or
+ * Files can be added, then create() does the adding of the zip entries and
+ * the copying of the file content to a zipOutputstream. DeleteOriginals
+ * deletes the files on normal exit of the JVM.
+ * @version $Id: Zip.nrx,v 1.5 2004/02/02 16:21:29 JA2511 Exp $
+ * @version $Id: Zip.nrx,v 1.6 2014/12/15 16:21:29 M07G214 JZOS Exp $ §
+ * @version $Id: Zip.nrx,v 1.6 2026/12/10 13:10 AVRJANS crypto Exp $ § 
+ *
+ * Extended implementation: optional authenticated encryption, recursive
+ * file discovery, atomic archive publication and command-line operation.
+ * createAndDelete() deletes reproducible inputs progressively; the archive
+ * may not be recoverable if creation fails before publication.
+ */
 class Zip
   properties indirect
     fileNames = ArrayList
@@ -16,51 +30,64 @@ class Zip
     createcalled = boolean
     key = byte[]
     originals = ArrayList
+    level = int -1
+    verbose = boolean 0
 
+  /** default constructor */
   method Zip()
     fileNames = ArrayList()
     extra = ArrayList()
     ddNames = ArrayList()
     originals = ArrayList()
 
+  /** constructor that takes the filename of the outputzipfile */
   method Zip(name_)
     this()
     this.name = name_
 
+  /** add a filename as a string */
   method add(name_=String)
     add(Rexx name_)
+  /** add a filename as a Rexx string */
   method add(name_)
     fileNames.add(name_)
+  /** add a file as a Java File type */
   method add(name_=File)
     add(Rexx name_.getPath())
 
-    -- Add regular files directly in a directory (not recursive).
+  -- Add regular files directly in a directory (not recursive).
   method addDirectory(directory=Rexx) returns int signals IOException
+    return addDirectory(directory,boolean 0)
+
+  -- Optionally descend into subdirectories. Never follow symbolic links.
+  -- Entry names remain flat, as required by the current Unzip implementation.
+  method addDirectory(directory=Rexx,recursive=boolean) returns int signals IOException
     dir = File(String directory)
-    if dir.isDirectory() = 0 then -
-       signal IOException('Not a directory:' directory)
-    
-       entries = dir.listFiles()
-       if entries = null then -
-	  signal IOException('Cannot list directory:' directory)
-       
-	  Arrays.sort(entries)
-	  count = int 0
-	  
-	  loop i=0 to entries.length-1
-	    f = entries[i]
-	    if f.isFile() then do
-              if Files.isSymbolicLink(f.toPath()) = 0 then do
-		add(f)
-		count = count + 1
-              end
-	    end
+    if Files.isSymbolicLink(dir.toPath()) | (dir.isDirectory() = 0) then -
+      signal IOException('Not a regular directory:' directory)
+    entries = dir.listFiles()
+    if entries = null then -
+      signal IOException('Cannot list directory:' directory)
+    Arrays.sort(entries)
+    count = int 0
+    loop i=0 to entries.length-1
+      f = entries[i]
+      if Files.isSymbolicLink(f.toPath()) = 0 then do
+        if f.isFile() then do
+          add(f)
+          count = count + 1
+        end
+        else if recursive & f.isDirectory() then -
+          count = count + addDirectory(Rexx f.getPath(),recursive)
+      end
     end
     return count
 
+  /** add a ddname as a string */
   method addDD(name_=String)
     addDD(Rexx name_)
 
+  /** add a ddname as a Rexx string */
   method addDD(name_)
     ddNames.add(name_)
 
@@ -68,6 +95,26 @@ class Zip
     if key_.length <> 32 then signal IllegalArgumentException('AES key must be 32 bytes')
     key = Arrays.copyOf(key_,key_.length)
 
+  method setCompressionLevel(level_=int)
+    if level_ < 0 | level_ > 9 then -
+      signal IllegalArgumentException('Compression level must be 0 through 9')
+    level = level_
+
+  method setVerbose(verbose_=boolean)
+    verbose = verbose_
+
+  /**
+   * This deletes the files that were added to the zipfile on exit of the VM.
+   * This is done this way because on some platforms the file system is not
+   * quick enough to keep up with the speed of the JVM and files are
+   * randomly not deleted in some cases. This method schedules for deletion
+   * on a clean exit of the JVM; it is a silent error to call the method
+   * before a create() call
+   *
+   * The preceding explanation records the original implementation rationale.
+   * The current method schedules only filesystem originals recorded during
+   * successful archive creation, not DD inputs or progressively deleted files.
+   */
   method deleteOriginals()
     if createcalled = 0 then return
     i = originals.iterator()
@@ -86,18 +133,35 @@ class Zip
       e.setExtra(x)
       out.setLevel(0)
     end
-    else out.setLevel(Deflater.DEFAULT_COMPRESSION)
+    else out.setLevel(level)
     out.putNextEntry(e)
     if key = null then source.transferTo(out)
     else ZipCrypto.encrypt(source,out,key,entryName)
     out.closeEntry()
 
-  method create() signals IOException,ZFileException
+  method create(deleteAfterEntry=boolean) private signals IOException,ZFileException
     createcalled = 0
     originals.clear()
     source = InputStream
-    dest = File(String name).toPath().toAbsolutePath().normalize()
-    tmp = Files.createTempFile(dest.getParent(),'.ezip-','.tmp',FileAttribute[0])
+    dest = File(String name).getCanonicalFile().toPath()
+    -- Validate all inputs before any destructive operation.
+    seen = HashSet()
+    i = fileNames.iterator()
+    loop while i.hasNext()
+      inputFile = File(i.next().toString())
+      if deleteAfterEntry & Files.isSymbolicLink(inputFile.toPath()) then -
+        signal IOException('Cannot progressively delete symbolic link:' inputFile)
+      f = inputFile.getCanonicalFile()
+      if f.isFile() = 0 then signal IOException('Not a regular file:' f)
+      if f.toPath().equals(dest) then signal IOException('Input is output archive')
+      if seen.add(f.getName()) = 0 then signal IOException('Duplicate entry:' f.getName())
+    end
+    i = ddNames.iterator()
+    loop while i.hasNext()
+      dd = i.next().toString()
+      if seen.add(dd) = 0 then signal IOException('Duplicate entry:' dd)
+    end
+    tmp = Files.createTempFile(dest.getParent(),'.ezip-','.tmp',java.nio.file.attribute.FileAttribute[0])
     do
       out = ZipOutputStream(FileOutputStream(tmp.toFile()))
       do
@@ -111,8 +175,17 @@ class Zip
           finally
             source.close()
           end
-          originals.add(f.getPath())
+          if deleteAfterEntry then do
+            Files.delete(f.toPath())
+            if verbose then say 'Added and deleted:' f
+          end
+          else do
+            originals.add(f.getPath())
+            if verbose then say 'Added:' f
+          end
         end
+        -- Original z/OS implementation: loop through the inDDnames, max 100 (0-99)
+        -- The current implementation instead processes explicitly added DDnames.
         i = ddNames.iterator()
         loop while i.hasNext()
 	  dd = i.next().toString()
@@ -134,4 +207,144 @@ class Zip
       createcalled = 1
     finally
       Files.deleteIfExists(tmp)
+    end
+
+  /**
+   * method create() does the actual work of creating the zipfile with
+   * an entry for every file and copying to the zipoutputstream
+   * a version for z/OS is added to be able to directly use DDnames
+   *
+   * The shared creation implementation now handles explicitly added DDnames,
+   * writes to a temporary archive and publishes it after successful closure.
+   */
+  method create() signals IOException,ZFileException
+    create(boolean 0)
+
+  -- Destructive: only for reproducible inputs. DDs are never deleted.
+  method createAndDelete() signals IOException,ZFileException
+    create(boolean 1)
+
+  method deletePublishedOriginals() private signals IOException
+    if createcalled = 0 then return
+    it = originals.iterator()
+    loop while it.hasNext()
+      Files.delete(File(it.next().toString()).toPath())
+    end
+    originals.clear()
+
+  method usage() static
+    say 'Usage: java Zip [options] archive.zip file-or-directory ...'
+    say '  -0 .. -9           ZIP compression level (ordinary entries only)'
+    say '  -q                 Quiet mode'
+    say '  -v                 Verbose mode'
+    say '  -r                 Recurse into subdirectories'
+    say '  -j                 Flat entry names (always enabled)'
+    say '  -m                 Delete originals after archive publication'
+    say '  --delete-as-you-go Delete each reproducible file after writing it'
+    say '  --key FILE         Encrypt with a raw 32-byte AES key file'
+    say '  --overwrite        Permit replacement of an existing archive'
+    say '  --                 End options'
+    say '  -h, --help         Show help'
+    say 'Directories include direct regular files unless -r is specified.'
+    say 'Existing archives are not updated or appended to.'
+
+  method main(args=String[]) static
+    do
+      archive = Rexx ''
+      inputs = ArrayList()
+      keyfile = Rexx ''
+      compression = int -1
+      quiet = boolean 0
+      detail = boolean 0
+      moveFiles = boolean 0
+      progressive = boolean 0
+      overwrite = boolean 0
+      recursive = boolean 0
+      optionsDone = boolean 0
+      i = int 0
+      loop while i < args.length
+        arg = Rexx args[i]
+        if optionsDone = 0 & arg.left(1) = '-' then do
+          select
+            when arg = '--' then optionsDone = 1
+            when arg = '-h' | arg = '--help' then do
+              usage()
+              return
+            end
+            when arg = '-q' then quiet = 1
+            when arg = '-v' then detail = 1
+            when arg = '-r' then recursive = 1
+            when arg = '-j' then nop
+            when arg = '-m' then moveFiles = 1
+            when arg = '--delete-as-you-go' then progressive = 1
+            when arg = '--overwrite' then overwrite = 1
+            when arg = '--key' then do
+              i = i + 1
+              if i >= args.length then signal IllegalArgumentException('Missing key filename')
+              keyfile = args[i]
+            end
+            when arg.length() = 2 & arg.right(1).datatype('W') then -
+              compression = int arg.right(1)
+            otherwise signal IllegalArgumentException('Unsupported option:' arg)
+          end
+        end
+        else do
+          if archive = '' then archive = arg
+          else inputs.add(arg)
+        end
+        i = i + 1
+      end
+      if archive = '' | inputs.size() = 0 then -
+        signal IllegalArgumentException('Archive and input files required')
+      if moveFiles & progressive then -
+        signal IllegalArgumentException('Choose only one deletion mode')
+      if keyfile <> '' & compression <> -1 then -
+        signal IllegalArgumentException('Compression level is not supported with EZIP encryption')
+      if overwrite = 0 & File(String archive).exists() then -
+        signal IOException('Archive already exists:' archive)
+      z = Zip(archive)
+      if compression <> -1 then z.setCompressionLevel(compression)
+      if detail & (quiet = 0) then z.setVerbose(boolean 1)
+      if keyfile <> '' then do
+        kp = File(String keyfile).toPath()
+        if Files.size(kp) <> 32 then signal IOException('AES key must be 32 bytes')
+        z.setEncryptionKey(Files.readAllBytes(kp))
+      end
+      it = inputs.iterator()
+      loop while it.hasNext()
+        f = File(it.next().toString())
+        if f.isDirectory() then z.addDirectory(Rexx f.getPath(),recursive)
+        else do
+          if moveFiles & Files.isSymbolicLink(f.toPath()) then -
+            signal IOException('Cannot move symbolic link:' f)
+          z.add(f)
+        end
+      end
+      if z.fileNames.size() = 0 then signal IOException('No input files')
+      if keyfile <> '' then do
+        keyPath = File(String keyfile).getCanonicalFile().toPath()
+        if keyPath.equals(File(String archive).getCanonicalFile().toPath()) then -
+          signal IOException('Key file is output archive')
+        it = z.fileNames.iterator()
+        loop while it.hasNext()
+          if File(it.next().toString()).getCanonicalFile().toPath().equals(keyPath) then -
+            signal IOException('Key file must not be archived')
+        end
+      end
+      if progressive then z.createAndDelete()
+      else do
+        z.create()
+        if moveFiles then do
+          -- Immediate deletion after publication, not JVM deleteOnExit.
+          z.deletePublishedOriginals()
+        end
+      end
+      if quiet = 0 then say 'Created:' archive
+    catch badarg=IllegalArgumentException
+      say 'Zip:' badarg.getMessage()
+      usage()
+      System.exit(2)
+    catch failure=Exception
+      say 'Zip:' failure.getMessage()
+      System.exit(1)
     end
